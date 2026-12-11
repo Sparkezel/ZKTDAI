@@ -30,6 +30,9 @@ local spGetUnitDefID        = Spring.GetUnitDefID
 local spGetCommandQueue     = Spring.GetCommandQueue
 local spGetFeatureResources = Spring.GetFeatureResources
 local spValidFeatureID      = Spring.ValidFeatureID
+local spGetFeaturePosition  = Spring.GetFeaturePosition
+local spGetFeaturesInRectangle = Spring.GetFeaturesInRectangle
+local spGetUnitPosition     = Spring.GetUnitPosition
 local spGetMyTeamID         = Spring.GetMyTeamID
 local spGetUnitViewPosition = Spring.GetUnitViewPosition
 local spWorldToScreenCoords = Spring.WorldToScreenCoords
@@ -46,6 +49,7 @@ local glText                = gl.Text
 local glDepthTest           = gl.DepthTest
 
 local CMD_RECLAIM = CMD.RECLAIM
+local CMD_FIGHT = CMD.FIGHT
 
 local options_path = 'Settings/Unit Behaviour/Builder Veterancy'
 options_order = { 'scope', 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate', 'debug' }
@@ -115,7 +119,7 @@ local function trackedTeam(unitTeam)
 	return spGetTeamAllyTeamID(unitTeam) == spGetMyAllyTeamID()
 end
 
-local reclaimed = {}   -- unitID -> metal reclaimed (single-target feature reclaim only)
+local reclaimed = {}   -- unitID -> metal reclaimed
 local lastMetal = {}   -- featureID -> metal last seen (for delta attribution)
 local builders  = {}   -- unitID -> true
 
@@ -126,6 +130,19 @@ local lastRank = {}          -- unitID -> last seen vet rank (for rank-up loggin
 local totalCredited = 0      -- metal credited since load
 local windowCredited, windowEvents = 0, 0 -- credited since the last heartbeat
 local lastBuilders, lastFeatures = 0, 0   -- last poll's counts
+local featureClaimants = {}  -- featureID -> last-known claimants { {id, bp} }
+local lastChanged = {}       -- featureID -> frame of last metal change (staleness drop)
+local lastSig, lastSigFrame = {}, {} -- per-unit first-command sampler state (debug)
+local queueTally = {}        -- first-command shapes seen since the last heartbeat (debug)
+local vanishCredited = 0     -- features credited on disappearance (drained between polls)
+local vanishLost = 0         -- features vanished with metal but no known claimant
+local FIGHT_RECLAIM_RADIUS = 150 -- attribution radius for builders on FIGHT orders
+local STALE_FRAMES = 600     -- stop watching features whose metal hasn't changed for ~20s
+local cmdNames = {}          -- CMD id -> name, for readable debug lines
+for name, id in pairs(CMD) do
+	if type(id) == 'number' then cmdNames[id] = name end
+end
+local EMPTY = {}
 
 local function unitName(unitID)
 	local defID = spGetUnitDefID(unitID)
@@ -160,89 +177,199 @@ local function updateIcon(unitID)
 	WG.icons.SetUnitIcon(unitID, { name = 'bvrank', texture = rankTextures[rankOf(unitID)] })
 end
 
--- Credit the metal a feature lost since the last poll to the builder(s) currently
--- holding a single-target RECLAIM order on it. The engine's reclaim rate scales
--- with buildpower, so the split is proportional to each claimant's buildPower:
--- two cons on one wreck -> the 30 bp con earns 3x the exp of the 10 bp one.
--- (Vet itself is still reclaimed / unit cost, per the widget's rule.)
-local function pollReclaim()
+-- One command-queue read per tracked builder per poll. Returns the RECLAIM
+-- commands found, with buildPower attached, plus the alive-builder count. While
+-- debug logging is on, every builder's first command is tallied into queueTally
+-- (one line per heartbeat) and logged on change (throttled), so infolog shows
+-- exactly what shape of order the builders are actually carrying.
+local function collectReclaimers(frame)
+	local reclaimers = {}
+	local nB = 0
+	for unitID in pairs(builders) do
+		if spValidUnitID(unitID) and not spGetUnitIsDead(unitID) then
+			nB = nB + 1
+			local q = spGetCommandQueue(unitID, 1)
+			local c = q and q[1]
+			if options.debug.value then
+				local p = (c and c.params) or EMPTY
+				local kind = 'none'
+				if c then
+					kind = 'single'
+					if p[2] ~= nil then kind = (p[4] ~= nil) and 'area' or 'multi' end
+				end
+				local shape = (c and (cmdNames[c.id] or tostring(c.id)) or '-') .. ':' .. kind .. ':' .. #p
+				queueTally[shape] = (queueTally[shape] or 0) + 1
+				local sig = shape .. ':' .. tostring(p[1])
+				if lastSig[unitID] ~= sig and (lastSigFrame[unitID] or -9999) + 45 <= frame then
+					lastSig[unitID] = sig
+					lastSigFrame[unitID] = frame
+					logDebug(string.format('%s #%d first command: %s, params [%s]',
+						unitName(unitID), unitID, shape, table.concat(p, ', ', 1, math.min(#p, 5))))
+				end
+			end
+			updateIcon(unitID)
+			local rank = rankOf(unitID)
+			if lastRank[unitID] ~= rank then
+				if rank > (lastRank[unitID] or 0) then
+					logDebug(string.format('%s #%d reached vet %d (%.0fm / %dm)', unitName(unitID), unitID, rank, reclaimed[unitID] or 0, unitCost(unitID)))
+				end
+				lastRank[unitID] = rank
+			end
+			if c and c.id == CMD_RECLAIM then
+				-- params[1] is the feature the command is CURRENTLY draining,
+				-- encoded as featureID + Game.maxUnits -- true for single-target
+				-- reclaims {featID} AND area reclaims {featID, x, y, z, r}: the
+				-- engine updates it as an area order moves from feature to
+				-- feature. A unitID target (unit reclaim) is filtered out by
+				-- the t > 0 check in pollReclaim.
+				local p = c.params
+				local defID = spGetUnitDefID(unitID)
+				reclaimers[#reclaimers + 1] = { id = unitID, bp = (defID and UnitDefs[defID].buildPower) or 1, target = p[1] }
+			elseif c and c.id == CMD_FIGHT then
+				-- ZK builders auto-reclaim while on FIGHT (and Hel-K's SmartBuilders
+				-- drives builders this way): treat the builder as a moving reclaim
+				-- area around its own position
+				local ux, _, uz = spGetUnitPosition(unitID)
+				if ux then
+					local defID = spGetUnitDefID(unitID)
+					reclaimers[#reclaimers + 1] = { id = unitID, bp = (defID and UnitDefs[defID].buildPower) or 1, area = { x = ux, z = uz, r = FIGHT_RECLAIM_RADIUS } }
+				end
+			end
+		end
+	end
+	return reclaimers, nB
+end
+
+-- Credit the metal lost (delta) from a feature to its claimants, split by
+-- buildPower. Returns true if anything was credited.
+local function applyCredit(claimants, totalBp, delta, featureID)
+	if totalBp <= 0 or #claimants == 0 then return false end
+	for _, c in ipairs(claimants) do
+		local share = delta * c.bp / totalBp
+		local prev = reclaimed[c.id] or 0
+		reclaimed[c.id] = prev + share
+		totalCredited = totalCredited + share
+		windowCredited = windowCredited + share
+		windowEvents = windowEvents + 1
+		if prev == 0 then
+			logDebug(string.format('first reclaim credit: %s #%d +%.1fm (feature %d)', unitName(c.id), c.id, share, featureID))
+		end
+	end
+	return true
+end
+
+local function pollReclaim(frame)
+	local reclaimers, nB = collectReclaimers(frame)
+	lastBuilders = nB
+
 	for featureID, prev in pairs(lastMetal) do
 		if spValidFeatureID(featureID) then
 			local metal = spGetFeatureResources(featureID)
 			if metal and metal < prev then
 				local delta = prev - metal
-				local claimants = {}   -- {id, bp}
-				local totalBp = 0
-				for unitID in pairs(builders) do
-					if spValidUnitID(unitID) and not spGetUnitIsDead(unitID) then
-						local q = spGetCommandQueue(unitID, 1)
-						if q and q[1] and q[1].id == CMD_RECLAIM and q[1].params[2] == nil then
-							local t = q[1].params[1]
-							if t == featureID + Game.maxUnits then
-								local defID = spGetUnitDefID(unitID)
-								local bp = defID and UnitDefs[defID].buildPower or 1
-								claimants[#claimants + 1] = { id = unitID, bp = bp }
-								totalBp = totalBp + bp
-							end
+				local coded = featureID + Game.maxUnits
+				local fx, fz
+				local claimants, totalBp = {}, 0
+				for _, rec in ipairs(reclaimers) do
+					local match
+					if rec.target ~= nil then
+						match = (rec.target == coded)
+					elseif rec.area then
+						if fx == nil then fx, _, fz = spGetFeaturePosition(featureID) end
+						if fx then
+							local dx, dz = fx - rec.area.x, fz - rec.area.z
+							match = (dx * dx + dz * dz <= rec.area.r * rec.area.r)
 						end
 					end
-				end
-				if #claimants > 0 and totalBp > 0 then
-					for _, c in ipairs(claimants) do
-						local share = delta * c.bp / totalBp
-						local prev = reclaimed[c.id] or 0
-						reclaimed[c.id] = prev + share
-						totalCredited = totalCredited + share
-						windowCredited = windowCredited + share
-						windowEvents = windowEvents + 1
-						if prev == 0 then
-							logDebug(string.format('first reclaim credit: %s #%d +%.1fm (feature %d)', unitName(c.id), c.id, share, featureID))
-						end
+					if match then
+						claimants[#claimants + 1] = rec
+						totalBp = totalBp + rec.bp
 					end
 				end
+				if applyCredit(claimants, totalBp, delta, featureID) then
+					featureClaimants[featureID] = claimants
+					lastChanged[featureID] = frame
+				end
+				lastMetal[featureID] = metal
+			elseif frame - (lastChanged[featureID] or frame) > STALE_FRAMES then
+				-- unchanged for ~20s: nobody is draining it; stop watching (it is
+				-- re-added automatically if a reclaim order covers it again)
+				lastMetal[featureID] = nil
+				featureClaimants[featureID] = nil
+				lastChanged[featureID] = nil
+			else
+				lastMetal[featureID] = metal or 0
 			end
-			lastMetal[featureID] = metal or 0
 		else
+			-- vanished between polls (fully drained or destroyed): credit what we
+			-- last saw to its last-known claimants, so fast reclaims aren't lost
+			local last = featureClaimants[featureID]
+			if prev > 0 and last then
+				local totalBp = 0
+				for _, c in ipairs(last) do totalBp = totalBp + c.bp end
+				if applyCredit(last, totalBp, prev, featureID) then
+					vanishCredited = vanishCredited + 1
+					logDebug(string.format('feature %d vanished - credited last seen %.1fm to its claimant(s)', featureID, prev))
+				end
+			elseif prev > 0 then
+				vanishLost = vanishLost + 1
+			end
 			lastMetal[featureID] = nil
+			featureClaimants[featureID] = nil
+			lastChanged[featureID] = nil
 		end
 	end
-	-- remember current metal of all features any builder is reclaiming, so the
-	-- next poll can diff them (also catches features that enter LOS later)
-	local nB = 0
-	for unitID in pairs(builders) do
-		if spValidUnitID(unitID) and not spGetUnitIsDead(unitID) then
-			local q = spGetCommandQueue(unitID, 1)
-			if q and q[1] and q[1].id == CMD_RECLAIM and q[1].params[2] == nil then
-				local t = q[1].params[1] - Game.maxUnits
-				if spValidFeatureID(t) and lastMetal[t] == nil then
-					lastMetal[t] = spGetFeatureResources(t) or 0
-				end
-			end
-			updateIcon(unitID)
-			local r = rankOf(unitID)
-			if lastRank[unitID] ~= r then
-				if r > (lastRank[unitID] or 0) then
-					logDebug(string.format('%s #%d reached vet %d (%.0fm / %dm)', unitName(unitID), unitID, r, reclaimed[unitID] or 0, unitCost(unitID)))
-				end
-				lastRank[unitID] = r
-			end
-			nB = nB + 1
-		end
-	end
+
+	-- remember current metal of all features tracked builders are reclaiming, so
+	-- the next poll can diff them (single targets and features inside area
+	-- reclaim circles)
 	local nF = 0
+	for _, rec in ipairs(reclaimers) do
+		if rec.target ~= nil then
+			local t = rec.target - Game.maxUnits
+			if t > 0 and spValidFeatureID(t) then
+				if lastMetal[t] == nil then
+					lastMetal[t] = spGetFeatureResources(t) or 0
+					lastChanged[t] = frame
+				end
+				featureClaimants[t] = { { id = rec.id, bp = rec.bp } }
+			end
+		elseif rec.area then
+			local a = rec.area
+			local feats = spGetFeaturesInRectangle(a.x - a.r, a.z - a.r, a.x + a.r, a.z + a.r)
+			for i = 1, #feats do
+				local fid = feats[i]
+				if lastMetal[fid] == nil then
+					lastMetal[fid] = spGetFeatureResources(fid) or 0
+					lastChanged[fid] = frame
+				end
+				featureClaimants[fid] = { { id = rec.id, bp = rec.bp } }
+			end
+		end
+	end
 	for _ in pairs(lastMetal) do nF = nF + 1 end
-	lastBuilders, lastFeatures = nB, nF
+	lastFeatures = nF
 end
 
 -- periodic one-line status of the tracker (only when Debug logging is on)
 local function heartbeat()
 	if not options.debug.value then
 		windowCredited, windowEvents = 0, 0
+		queueTally = {}
 		return
 	end
-	logDebug(string.format('heartbeat: %d builder(s) tracked, %d feature(s) watched, %.0fm credited total, %.0fm (+%d events) since last heartbeat',
-		lastBuilders, lastFeatures, totalCredited, windowCredited, windowEvents))
+	logDebug(string.format('heartbeat: %d builder(s) tracked, %d feature(s) watched, %.0fm credited total, %.0fm (+%d events) since last heartbeat, vanished: %d credited / %d unattributed',
+		lastBuilders, lastFeatures, totalCredited, windowCredited, windowEvents, vanishCredited, vanishLost))
+	local shapes = {}
+	for sig, count in pairs(queueTally) do
+		shapes[#shapes + 1] = sig .. ' x' .. count
+	end
+	if #shapes > 0 then
+		table.sort(shapes)
+		logDebug('first commands seen: ' .. table.concat(shapes, ' | '))
+	end
 	windowCredited, windowEvents = 0, 0
+	queueTally = {}
 end
 
 function widget:UnitCreated(unitID, unitDefID, unitTeam, builderID)
@@ -300,7 +427,7 @@ end
 
 function widget:GameFrame(frame)
 	if frame % options.poll_rate.value == 0 then
-		pollReclaim()
+		pollReclaim(frame)
 	end
 	if frame % HEARTBEAT_FRAMES == 0 then
 		heartbeat()
