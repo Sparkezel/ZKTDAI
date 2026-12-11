@@ -20,10 +20,11 @@ hold single-target `RECLAIM` orders on and credits the loss to those builders
 with bp, so a 30 bp con on one wreck earns 3x the exp of a 10 bp one; vet is
 still reclaimed / unit cost). Area reclaim and unit reclaim are not
 tracked. **Scope option** (Settings → Unit Behaviour → Builder Veterancy):
-1 = own team only [default — the non-cheaty scope], 2 = whole alliance (only
-works where allies share LOS; there their command queues and reclaimed wrecks
-are visible to allies),
-3 = everyone — automatically forced while spectating, since spectators see all
+1 = own team only, 2 = whole alliance [default — ZK allies share vision within
+the allyteam, so allied units never leave "LOS" unless dead/captured and their
+command queues and reclaimed wrecks are readable; this is shared info, not
+cheating], 3 = everyone — automatically forced while spectating, since
+spectators see all
 teams. Options also include: rank icons on/off, text labels + threshold,
 panel on/off + rows, poll rate.
 
