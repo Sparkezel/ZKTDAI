@@ -115,29 +115,36 @@ local function updateIcon(unitID)
 end
 
 -- Credit the metal a feature lost since the last poll to the builder(s) currently
--- holding a single-target RECLAIM order on it (split equally between them).
+-- holding a single-target RECLAIM order on it. The engine's reclaim rate scales
+-- with buildpower, so the split is proportional to each claimant's buildPower:
+-- two cons on one wreck -> the 30 bp con earns 3x the exp of the 10 bp one.
+-- (Vet itself is still reclaimed / unit cost, per the widget's rule.)
 local function pollReclaim()
 	for featureID, prev in pairs(lastMetal) do
 		if spValidFeatureID(featureID) then
 			local metal = spGetFeatureResources(featureID)
 			if metal and metal < prev then
 				local delta = prev - metal
-				local claimants = {}
+				local claimants = {}   -- {id, bp}
+				local totalBp = 0
 				for unitID in pairs(builders) do
 					if spValidUnitID(unitID) and not spGetUnitIsDead(unitID) then
 						local q = spGetCommandQueue(unitID, 1)
 						if q and q[1] and q[1].id == CMD_RECLAIM and q[1].params[2] == nil then
 							local t = q[1].params[1]
 							if t == featureID + Game.maxUnits then
-								claimants[#claimants + 1] = unitID
+								local defID = spGetUnitDefID(unitID)
+								local bp = defID and UnitDefs[defID].buildPower or 1
+								claimants[#claimants + 1] = { id = unitID, bp = bp }
+								totalBp = totalBp + bp
 							end
 						end
 					end
 				end
-				if #claimants > 0 then
-					local share = delta / #claimants
-					for _, unitID in ipairs(claimants) do
-						reclaimed[unitID] = (reclaimed[unitID] or 0) + share
+				if #claimants > 0 and totalBp > 0 then
+					for _, c in ipairs(claimants) do
+						local share = delta * c.bp / totalBp
+						reclaimed[c.id] = (reclaimed[c.id] or 0) + share
 					end
 				end
 			end

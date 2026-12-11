@@ -16,7 +16,9 @@ off (or the `use_icons` option is disabled), `Vn` text labels are drawn instead.
 
 Attribution: every `poll_rate` frames it diffs the metal of features that builders
 hold single-target `RECLAIM` orders on and credits the loss to those builders
-(split equally if several share the feature). Area reclaim and unit reclaim are not
+(split proportional to buildpower if shared: the engine's reclaim rate scales
+with bp, so a 30 bp con on one wreck earns 3x the exp of a 10 bp one; vet is
+still reclaimed / unit cost). Area reclaim and unit reclaim are not
 tracked. Options (Settings → Unit Behaviour → Builder Veterancy): rank icons
 on/off, text labels + threshold, panel on/off + rows, poll rate.
 
