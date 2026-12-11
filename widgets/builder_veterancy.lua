@@ -50,8 +50,8 @@ options_order = { 'scope', 'use_icons', 'show_labels', 'label_threshold', 'show_
 options = {
 	scope = {
 		name = 'Track veterancy for',
-		type = 'number', min = 1, max = 3, step = 1, value = 2,
-		desc = '1 = own team only, 2 = whole alliance (allies, needs shared LOS) [default], 3 = everyone (forced while spectating)',
+		type = 'number', min = 1, max = 3, step = 1, value = 1,
+		desc = '1 = own team only [default], 2 = whole alliance (only works where allies share LOS), 3 = everyone (forced while spectating)',
 	},
 	use_icons = {
 		name = 'Use ZK rank icons over builders (needs Unit Icons widget)',
