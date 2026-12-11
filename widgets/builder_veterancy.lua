@@ -24,7 +24,6 @@ function widget:GetInfo()
 end
 
 -- localized API (faster than global lookups)
-local spGetTeamUnits        = Spring.GetTeamUnits
 local spGetUnitDefID        = Spring.GetUnitDefID
 local spGetCommandQueue     = Spring.GetCommandQueue
 local spGetFeatureResources = Spring.GetFeatureResources
@@ -35,6 +34,11 @@ local spWorldToScreenCoords = Spring.WorldToScreenCoords
 local spIsGUIHidden         = Spring.IsGUIHidden
 local spGetUnitIsDead       = Spring.GetUnitIsDead
 local spValidUnitID         = Spring.ValidUnitID
+local spGetAllUnits         = Spring.GetAllUnits
+local spGetUnitTeam         = Spring.GetUnitTeam
+local spGetTeamAllyTeamID   = Spring.GetTeamAllyTeamID
+local spGetMyAllyTeamID     = Spring.GetMyAllyTeamID
+local spGetSpectatingState  = Spring.GetSpectatingState
 local glColor               = gl.Color
 local glText                = gl.Text
 local glDepthTest           = gl.DepthTest
@@ -42,8 +46,13 @@ local glDepthTest           = gl.DepthTest
 local CMD_RECLAIM = CMD.RECLAIM
 
 local options_path = 'Settings/Unit Behaviour/Builder Veterancy'
-options_order = { 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate' }
+options_order = { 'scope', 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate' }
 options = {
+	scope = {
+		name = 'Track veterancy for',
+		type = 'number', min = 1, max = 3, step = 1, value = 1,
+		desc = '1 = own team only, 2 = whole alliance (allies, needs shared LOS), 3 = everyone (forced while spectating)',
+	},
 	use_icons = {
 		name = 'Use ZK rank icons over builders (needs Unit Icons widget)',
 		type = 'bool', value = true,
@@ -88,7 +97,17 @@ local rankTextures = {
 }
 local clearIcon = { name = 'bvrank', texture = nil }
 
-local myTeamID = spGetMyTeamID()
+-- Which teams' builders we track. While spectating we see everything, so scope
+-- 3 is forced; as a player, enemy command queues are not visible, so scope 3
+-- falls back to the alliance.
+local function trackedTeam(unitTeam)
+	if spGetSpectatingState() then return true end
+	local scope = options.scope.value
+	if scope >= 3 then scope = 2 end
+	if scope == 1 then return unitTeam == spGetMyTeamID() end
+	return spGetTeamAllyTeamID(unitTeam) == spGetMyAllyTeamID()
+end
+
 local reclaimed = {}   -- unitID -> metal reclaimed (single-target feature reclaim only)
 local lastMetal = {}   -- featureID -> metal last seen (for delta attribution)
 local builders  = {}   -- unitID -> true
@@ -170,12 +189,22 @@ local function pollReclaim()
 end
 
 function widget:UnitCreated(unitID, unitDefID, unitTeam, builderID)
-	if unitTeam ~= myTeamID then return end
+	if not trackedTeam(unitTeam) then return end
 	local def = UnitDefs[unitDefID]
 	if def and def.isBuilder and not def.isFactory then
 		builders[unitID] = true
 		reclaimed[unitID] = reclaimed[unitID] or 0
 		updateIcon(unitID)
+	end
+end
+
+-- (re)scan all existing units for tracked builders — used at init and when the
+-- local player starts spectating (scope then covers everyone)
+local function rescan()
+	builders = {}
+	reclaimed = {}
+	for _, unitID in ipairs(spGetAllUnits()) do
+		widget:UnitCreated(unitID, spGetUnitDefID(unitID), spGetUnitTeam(unitID))
 	end
 end
 
@@ -193,9 +222,13 @@ function widget:Initialize()
 	if WG.icons then
 		WG.icons.SetOrder('bvrank', 2) -- stack above the combat 'rank' icon (order 1)
 	end
-	-- pick up builders that already exist (widget enabled mid-game)
-	for _, unitID in ipairs(spGetTeamUnits(myTeamID)) do
-		widget:UnitCreated(unitID, spGetUnitDefID(unitID), myTeamID)
+	rescan() -- pick up builders that already exist (widget enabled mid-game)
+end
+
+function widget:PlayerChanged(playerID)
+	-- when the local player resigns / starts spectating, switch to tracking everyone
+	if spGetSpectatingState() then
+		rescan()
 	end
 end
 
