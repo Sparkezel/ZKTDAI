@@ -9,6 +9,8 @@
 -- Install: copy this file into <Zero-K>/LuaUI/Widgets/ (or a local widgets dir),
 -- then enable "Builder Veterancy" in Settings -> Widgets. Needs the "Unit Icons"
 -- widget for icons (enabled by default); without it, text labels are used.
+-- Logging: prints one load line per game; turn on "Debug logging" (Settings ->
+-- Unit Behaviour -> Builder Veterancy) for per-event and heartbeat diagnostics.
 
 function widget:GetInfo()
 	return {
@@ -46,7 +48,7 @@ local glDepthTest           = gl.DepthTest
 local CMD_RECLAIM = CMD.RECLAIM
 
 local options_path = 'Settings/Unit Behaviour/Builder Veterancy'
-options_order = { 'scope', 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate' }
+options_order = { 'scope', 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate', 'debug' }
 options = {
 	scope = {
 		name = 'Track veterancy for',
@@ -77,6 +79,11 @@ options = {
 	poll_rate = {
 		name = 'Poll rate (frames between reclaim polls)',
 		type = 'number', min = 1, max = 60, step = 1, value = 15,
+	},
+	debug = {
+		name = 'Debug logging',
+		type = 'bool', value = true,
+		desc = 'Log reclaim-tracking diagnostics to the chat console / infolog.txt: first credit per builder, vet rank-ups, and a ~30s heartbeat with totals',
 	},
 }
 
@@ -111,6 +118,26 @@ end
 local reclaimed = {}   -- unitID -> metal reclaimed (single-target feature reclaim only)
 local lastMetal = {}   -- featureID -> metal last seen (for delta attribution)
 local builders  = {}   -- unitID -> true
+
+-- logging (Spring.Echo shows in the chat console and infolog.txt)
+local LOG_PREFIX = 'Builder Veterancy:'
+local HEARTBEAT_FRAMES = 900 -- one heartbeat per ~30s at Spring's 30 fps
+local lastRank = {}          -- unitID -> last seen vet rank (for rank-up logging)
+local totalCredited = 0      -- metal credited since load
+local windowCredited, windowEvents = 0, 0 -- credited since the last heartbeat
+local lastBuilders, lastFeatures = 0, 0   -- last poll's counts
+
+local function unitName(unitID)
+	local defID = spGetUnitDefID(unitID)
+	local def = defID and UnitDefs[defID]
+	return def and def.humanName or '?'
+end
+
+local function logDebug(...)
+	if options.debug.value then
+		Spring.Echo(LOG_PREFIX, ...)
+	end
+end
 
 local function unitCost(unitID)
 	local defID = spGetUnitDefID(unitID)
@@ -163,7 +190,14 @@ local function pollReclaim()
 				if #claimants > 0 and totalBp > 0 then
 					for _, c in ipairs(claimants) do
 						local share = delta * c.bp / totalBp
-						reclaimed[c.id] = (reclaimed[c.id] or 0) + share
+						local prev = reclaimed[c.id] or 0
+						reclaimed[c.id] = prev + share
+						totalCredited = totalCredited + share
+						windowCredited = windowCredited + share
+						windowEvents = windowEvents + 1
+						if prev == 0 then
+							logDebug(string.format('first reclaim credit: %s #%d +%.1fm (feature %d)', unitName(c.id), c.id, share, featureID))
+						end
 					end
 				end
 			end
@@ -174,6 +208,7 @@ local function pollReclaim()
 	end
 	-- remember current metal of all features any builder is reclaiming, so the
 	-- next poll can diff them (also catches features that enter LOS later)
+	local nB = 0
 	for unitID in pairs(builders) do
 		if spValidUnitID(unitID) and not spGetUnitIsDead(unitID) then
 			local q = spGetCommandQueue(unitID, 1)
@@ -184,8 +219,30 @@ local function pollReclaim()
 				end
 			end
 			updateIcon(unitID)
+			local r = rankOf(unitID)
+			if lastRank[unitID] ~= r then
+				if r > (lastRank[unitID] or 0) then
+					logDebug(string.format('%s #%d reached vet %d (%.0fm / %dm)', unitName(unitID), unitID, r, reclaimed[unitID] or 0, unitCost(unitID)))
+				end
+				lastRank[unitID] = r
+			end
+			nB = nB + 1
 		end
 	end
+	local nF = 0
+	for _ in pairs(lastMetal) do nF = nF + 1 end
+	lastBuilders, lastFeatures = nB, nF
+end
+
+-- periodic one-line status of the tracker (only when Debug logging is on)
+local function heartbeat()
+	if not options.debug.value then
+		windowCredited, windowEvents = 0, 0
+		return
+	end
+	logDebug(string.format('heartbeat: %d builder(s) tracked, %d feature(s) watched, %.0fm credited total, %.0fm (+%d events) since last heartbeat',
+		lastBuilders, lastFeatures, totalCredited, windowCredited, windowEvents))
+	windowCredited, windowEvents = 0, 0
 end
 
 function widget:UnitCreated(unitID, unitDefID, unitTeam, builderID)
@@ -215,6 +272,7 @@ local function forget(unitID)
 	end
 	builders[unitID] = nil
 	reclaimed[unitID] = nil
+	lastRank[unitID] = nil
 end
 function widget:UnitDestroyed(unitID) forget(unitID) end
 function widget:UnitTaken(unitID)     forget(unitID) end
@@ -222,13 +280,20 @@ function widget:UnitTaken(unitID)     forget(unitID) end
 function widget:Initialize()
 	if WG.icons then
 		WG.icons.SetOrder('bvrank', 2) -- stack above the combat 'rank' icon (order 1)
+	else
+		Spring.Echo(LOG_PREFIX, 'Unit Icons widget not found - falling back to text labels (enable "Also draw Vn text labels" to see them)')
 	end
 	rescan() -- pick up builders that already exist (widget enabled mid-game)
+	local n = 0
+	for _ in pairs(builders) do n = n + 1 end
+	Spring.Echo(LOG_PREFIX, string.format('loaded: tracking %d builder(s), rank icons %s, poll every %d frame(s), debug logging %s',
+		n, WG.icons and 'on' or 'off', options.poll_rate.value, options.debug.value and 'on' or 'off'))
 end
 
 function widget:PlayerChanged(playerID)
 	-- when the local player resigns / starts spectating, switch to tracking everyone
 	if spGetSpectatingState() then
+		logDebug('now spectating - rescanning all units')
 		rescan()
 	end
 end
@@ -236,6 +301,9 @@ end
 function widget:GameFrame(frame)
 	if frame % options.poll_rate.value == 0 then
 		pollReclaim()
+	end
+	if frame % HEARTBEAT_FRAMES == 0 then
+		heartbeat()
 	end
 end
 
