@@ -199,10 +199,11 @@ function widget:UnitCreated(unitID, unitDefID, unitTeam, builderID)
 end
 
 -- (re)scan all existing units for tracked builders — used at init and when the
--- local player starts spectating (scope then covers everyone)
+-- local player starts spectating (scope then covers everyone). Does NOT clear
+-- `reclaimed`: exp already earned must survive a team-view change. Units that
+-- were invisible while playing (e.g. enemies) simply start at 0 — we cannot
+-- retroactively know what they reclaimed before we could see them.
 local function rescan()
-	builders = {}
-	reclaimed = {}
 	for _, unitID in ipairs(spGetAllUnits()) do
 		widget:UnitCreated(unitID, spGetUnitDefID(unitID), spGetUnitTeam(unitID))
 	end
