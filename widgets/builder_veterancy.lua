@@ -86,7 +86,7 @@ options = {
 	},
 	debug = {
 		name = 'Debug logging',
-		type = 'bool', value = true,
+		type = 'bool', value = false,
 		desc = 'Log reclaim-tracking diagnostics to the chat console / infolog.txt: first credit per builder, vet rank-ups, and a ~30s heartbeat with totals',
 	},
 }
@@ -407,14 +407,16 @@ function widget:UnitTaken(unitID)     forget(unitID) end
 function widget:Initialize()
 	if WG.icons then
 		WG.icons.SetOrder('bvrank', 2) -- stack above the combat 'rank' icon (order 1)
-	else
-		Spring.Echo(LOG_PREFIX, 'Unit Icons widget not found - falling back to text labels (enable "Also draw Vn text labels" to see them)')
 	end
 	rescan() -- pick up builders that already exist (widget enabled mid-game)
-	local n = 0
-	for _ in pairs(builders) do n = n + 1 end
-	Spring.Echo(LOG_PREFIX, string.format('loaded: tracking %d builder(s), rank icons %s, poll every %d frame(s), debug logging %s',
-		n, WG.icons and 'on' or 'off', options.poll_rate.value, options.debug.value and 'on' or 'off'))
+	-- logging muted for now - uncomment to get the per-game load line back:
+	-- local n = 0
+	-- for _ in pairs(builders) do n = n + 1 end
+	-- if not WG.icons then
+	-- 	Spring.Echo(LOG_PREFIX, 'Unit Icons widget not found - falling back to text labels')
+	-- end
+	-- Spring.Echo(LOG_PREFIX, string.format('loaded: tracking %d builder(s), rank icons %s, poll every %d frame(s), debug logging %s',
+	-- 	n, WG.icons and 'on' or 'off', options.poll_rate.value, options.debug.value and 'on' or 'off'))
 end
 
 function widget:PlayerChanged(playerID)
