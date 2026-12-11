@@ -1,15 +1,19 @@
 -- Builder Veterancy (reclaim-based)
 -- Shows how much metal each of your constructors has reclaimed, as a "vet" level:
 -- vet = reclaimed_metal / unit_metal_cost  (a 300m con that reclaimed 600m is vet 2).
--- Labels are drawn over builders in world space; a screen panel lists the top vets.
+-- Vet icons reuse Zero-K's own rank icons (LuaUI/Images/Ranks/rank1..3, star,
+-- goldstar, goldeverything — same textures as unit_rank_icons.lua) via WG.icons,
+-- drawn next to the unit like combat rank; falls back to "Vn" text if Unit Icons
+-- is unavailable. A screen panel lists the top vets.
 --
--- Install: copy this file into <Zero-K>/LuaUI/Widgets/ (or use a local widgets dir),
--- then enable "Builder Veterancy" in Settings -> Widgets. No other dependencies.
+-- Install: copy this file into <Zero-K>/LuaUI/Widgets/ (or a local widgets dir),
+-- then enable "Builder Veterancy" in Settings -> Widgets. Needs the "Unit Icons"
+-- widget for icons (enabled by default); without it, text labels are used.
 
 function widget:GetInfo()
 	return {
 		name    = "Builder Veterancy",
-		desc    = "Reclaim-based veterancy for constructors: vet = reclaimed metal / unit cost. World labels + top-10 panel.",
+		desc    = "Reclaim-based veterancy for constructors (vet = reclaimed metal / unit cost), shown with ZK rank icons + top-10 panel.",
 		author  = "ZKTDAI (Sparkezel/ZKTDAI)",
 		date    = "2026",
 		license = "GPL v2",
@@ -22,14 +26,12 @@ end
 -- localized API (faster than global lookups)
 local spGetTeamUnits        = Spring.GetTeamUnits
 local spGetUnitDefID        = Spring.GetUnitDefID
-local spGetUnitPosition     = Spring.GetUnitPosition
 local spGetCommandQueue     = Spring.GetCommandQueue
 local spGetFeatureResources = Spring.GetFeatureResources
 local spValidFeatureID      = Spring.ValidFeatureID
 local spGetMyTeamID         = Spring.GetMyTeamID
 local spGetUnitViewPosition = Spring.GetUnitViewPosition
 local spWorldToScreenCoords = Spring.WorldToScreenCoords
-local spGetGameFrame        = Spring.GetGameFrame
 local spIsGUIHidden         = Spring.IsGUIHidden
 local spGetUnitIsDead       = Spring.GetUnitIsDead
 local spValidUnitID         = Spring.ValidUnitID
@@ -38,14 +40,18 @@ local glText                = gl.Text
 local glDepthTest           = gl.DepthTest
 
 local CMD_RECLAIM = CMD.RECLAIM
-local CMD_REMOVE  = CMD.REMOVE
 
 local options_path = 'Settings/Unit Behaviour/Builder Veterancy'
-options_order = { 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate' }
+options_order = { 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate' }
 options = {
-	show_labels = {
-		name = 'Draw vet labels over builders',
+	use_icons = {
+		name = 'Use ZK rank icons over builders (needs Unit Icons widget)',
 		type = 'bool', value = true,
+		desc = 'vet 1-3 -> rank1-3.png, 4-6 -> star.png, 7-9 -> goldstar.png, 10+ -> goldeverything.png (same as combat rank)',
+	},
+	show_labels = {
+		name = 'Also draw "Vn" text labels (fallback when icons unavailable)',
+		type = 'bool', value = false,
 	},
 	label_threshold = {
 		name = 'Only label builders at/above vet',
@@ -65,6 +71,23 @@ options = {
 	},
 }
 
+-- same textures and vet->icon mapping as ZK's unit_rank_icons.lua
+local rankTexBase = 'LuaUI/Images/Ranks/'
+local rankTextures = {
+	[0] = nil,
+	[1] = rankTexBase .. 'rank1.png',
+	[2] = rankTexBase .. 'rank2.png',
+	[3] = rankTexBase .. 'rank3.png',
+	[4] = rankTexBase .. 'star.png',
+	[5] = rankTexBase .. 'star.png',
+	[6] = rankTexBase .. 'star.png',
+	[7] = rankTexBase .. 'goldstar.png',
+	[8] = rankTexBase .. 'goldstar.png',
+	[9] = rankTexBase .. 'goldstar.png',
+	[10] = rankTexBase .. 'goldeverything.png',
+}
+local clearIcon = { name = 'bvrank', texture = nil }
+
 local myTeamID = spGetMyTeamID()
 local reclaimed = {}   -- unitID -> metal reclaimed (single-target feature reclaim only)
 local lastMetal = {}   -- featureID -> metal last seen (for delta attribution)
@@ -80,6 +103,15 @@ local function vetOf(unitID)
 	local cost = unitCost(unitID)
 	if cost <= 0 then return 0 end
 	return (reclaimed[unitID] or 0) / cost
+end
+
+local function rankOf(unitID)
+	return math.min(10, math.floor(0.01 + vetOf(unitID))) -- 0.01 for float errors, as in unit_rank_icons
+end
+
+local function updateIcon(unitID)
+	if not (options.use_icons.value and WG.icons) then return end
+	WG.icons.SetUnitIcon(unitID, { name = 'bvrank', texture = rankTextures[rankOf(unitID)] })
 end
 
 -- Credit the metal a feature lost since the last poll to the builder(s) currently
@@ -111,7 +143,7 @@ local function pollReclaim()
 			end
 			lastMetal[featureID] = metal or 0
 		else
-				lastMetal[featureID] = nil
+			lastMetal[featureID] = nil
 		end
 	end
 	-- remember current metal of all features any builder is reclaiming, so the
@@ -125,6 +157,7 @@ local function pollReclaim()
 					lastMetal[t] = spGetFeatureResources(t) or 0
 				end
 			end
+			updateIcon(unitID)
 		end
 	end
 end
@@ -135,10 +168,14 @@ function widget:UnitCreated(unitID, unitDefID, unitTeam, builderID)
 	if def and def.isBuilder and not def.isFactory then
 		builders[unitID] = true
 		reclaimed[unitID] = reclaimed[unitID] or 0
+		updateIcon(unitID)
 	end
 end
 
 local function forget(unitID)
+	if WG.icons then
+		WG.icons.SetUnitIcon(unitID, clearIcon)
+	end
 	builders[unitID] = nil
 	reclaimed[unitID] = nil
 end
@@ -146,6 +183,9 @@ function widget:UnitDestroyed(unitID) forget(unitID) end
 function widget:UnitTaken(unitID)     forget(unitID) end
 
 function widget:Initialize()
+	if WG.icons then
+		WG.icons.SetOrder('bvrank', 2) -- stack above the combat 'rank' icon (order 1)
+	end
 	-- pick up builders that already exist (widget enabled mid-game)
 	for _, unitID in ipairs(spGetTeamUnits(myTeamID)) do
 		widget:UnitCreated(unitID, spGetUnitDefID(unitID), myTeamID)
@@ -165,7 +205,9 @@ local function labelColor(vet)
 end
 
 function widget:DrawWorld()
+	-- text labels only as fallback / extra (icons are the primary display)
 	if spIsGUIHidden() or not options.show_labels.value then return end
+	if options.use_icons.value and WG.icons then return end -- icons already show the vet
 	local threshold = options.label_threshold.value
 	glDepthTest(false)
 	for unitID in pairs(builders) do
@@ -173,11 +215,13 @@ function widget:DrawWorld()
 			local vet = vetOf(unitID)
 			if vet >= threshold and vet > 0 then
 				local x, y, z = spGetUnitViewPosition(unitID)
-				if x and y and z and spWorldToScreenCoords(x, y + 30, z) then
+				if x and y and z then
 					local sx, sy = spWorldToScreenCoords(x, y + 30, z)
-					local c = labelColor(vet)
-					glColor(c[1], c[2], c[3], c[4])
-					glText(string.format("V%d", math.floor(vet + 0.5)), sx, sy, 14, "con")
+					if sx and sy then
+						local c = labelColor(vet)
+						glColor(c[1], c[2], c[3], c[4])
+						glText(string.format("V%d", math.floor(vet + 0.5)), sx, sy, 14, "con")
+					end
 				end
 			end
 		end
@@ -213,8 +257,4 @@ function widget:DrawScreen()
 		glText(string.format("V%-3d %s  (%.0fm)", math.floor(r.vet + 0.5), name, r.metal), x0, y0 - i * 16, 12, "on")
 	end
 	glColor(1, 1, 1, 1)
-end
-
-function widget:GetTooltip(mx, my)
-	return nil
 end
