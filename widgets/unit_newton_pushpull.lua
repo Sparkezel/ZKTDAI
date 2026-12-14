@@ -53,9 +53,14 @@ local ICON_PUSH = 'LuaUI/Images/commands/states/push.png'
 local ICON_PULL = 'LuaUI/Images/commands/states/pull.png'
 
 options_path = 'Settings/Gameplay/Sparks/Newton Push/Pull Orders'
-options_order = { 'enabled', 'debug' }
+options_order = { 'enabled', 'flip_keys', 'debug' }
 options = {
 	enabled = { name = 'Enable F/D push-pull attack orders', type = 'bool', value = true, icon = 'LuaUI/Images/energy.png' },
+	flip_keys = {
+		name = 'Flip keys (F = pull, D = push)',
+		type = 'bool', value = false,
+		desc = 'Swaps the hotkeys and button bindings: F issues a PULL attack, D a PUSH attack',
+	},
 	debug = {
 		name = 'Debug logging',
 		type = 'bool', value = false,
@@ -105,12 +110,22 @@ local pullCmdDesc = {
 local impulseDefIDs = {}
 
 function widget:Initialize()
+	-- with flip_keys, the push button binds D and the pull button binds F
+	local pushDesc, pullDesc = pushCmdDesc, pullCmdDesc
+	if options.flip_keys.value then
+		pushDesc = { id = pushCmdDesc.id, type = pushCmdDesc.type, name = pushCmdDesc.name,
+			action = pushCmdDesc.action, hotkey = 'D', tooltip = pushCmdDesc.tooltip, texture = pushCmdDesc.texture }
+		pullDesc = { id = pullCmdDesc.id, type = pullCmdDesc.type, name = pullCmdDesc.name,
+			action = pullCmdDesc.action, hotkey = 'F', tooltip = pullCmdDesc.tooltip, texture = pullCmdDesc.texture }
+		log("flip_keys on: push button -> D, pull button -> F")
+	end
 	for defID = 1, #UnitDefs do
 		if isImpulseDef(defID) then
 			impulseDefIDs[defID] = true
-			spInsertUnitCmdDesc(defID, pushCmdDesc)
-			spInsertUnitCmdDesc(defID, pullCmdDesc)
-			log("inserted F/D buttons on %s", UnitDefs[defID].name)
+			spInsertUnitCmdDesc(defID, pushDesc)
+			spInsertUnitCmdDesc(defID, pullDesc)
+			log("inserted push/pull buttons on %s (push hotkey=%s, pull hotkey=%s)",
+				UnitDefs[defID].name, pushDesc.hotkey, pullDesc.hotkey)
 		end
 	end
 end
@@ -214,9 +229,10 @@ end
 -- direct hotkey fallback (works even if the cmdDesc hotkey isn't bound)
 function widget:KeyPress(key, mods, isRepeat)
 	if not options.enabled.value or isRepeat then return false end
+	local flip = options.flip_keys.value
 	local wantPull = nil
-	if key == KEYSYMS.F then wantPull = false
-	elseif key == KEYSYMS.D then wantPull = true
+	if key == KEYSYMS.F then wantPull = flip and true or false
+	elseif key == KEYSYMS.D then wantPull = flip and false or true
 	else return false end
 	local units = selectedImpulseUnits()
 	if #units == 0 then return false end
