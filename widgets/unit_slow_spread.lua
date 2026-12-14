@@ -58,7 +58,7 @@ local CMD_REMOVE = CMD.REMOVE
 options_path = 'Settings/Gameplay/Sparks/Slow & Burn Spreader'
 options_order = { 'enabled', 'slow_threshold', 'update_rate', 'range_margin', 'respect_manual', 'debug' }
 options = {
-	enabled = { name = 'Enable slow/burn spreading', type = 'bool', value = true },
+	enabled = { name = 'Enable slow/burn spreading', type = 'bool', value = true, icon = 'LuaUI/Images/energy.png' },
 	debug = {
 		name = 'Debug logging',
 		type = 'bool', value = false,
