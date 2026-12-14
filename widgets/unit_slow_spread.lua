@@ -55,7 +55,7 @@ local getMovetype          = Spring.Utilities.getMovetype
 local CMD_ATTACK = CMD.ATTACK
 local CMD_REMOVE = CMD.REMOVE
 
-options_path = 'Settings/Unit Behaviour/Slow & Burn Spreader'
+options_path = 'Settings/Gameplay/Sparks/Slow & Burn Spreader'
 options_order = { 'enabled', 'slow_threshold', 'update_rate', 'range_margin', 'respect_manual', 'debug' }
 options = {
 	enabled = { name = 'Enable slow/burn spreading', type = 'bool', value = true },
