@@ -55,7 +55,7 @@ local ICON_PULL = 'LuaUI/Images/commands/states/pull.png'
 options_path = 'Settings/Gameplay/Sparks/Newton Push/Pull Orders'
 options_order = { 'enabled', 'debug' }
 options = {
-	enabled = { name = 'Enable F/D push-pull attack orders', type = 'bool', value = true },
+	enabled = { name = 'Enable F/D push-pull attack orders', type = 'bool', value = true, icon = 'LuaUI/Images/energy.png' },
 	debug = {
 		name = 'Debug logging',
 		type = 'bool', value = false,
