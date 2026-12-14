@@ -131,6 +131,13 @@ local function polarityOf(unitID)
 	return v or 0
 end
 
+-- attackTag[unitID] = cmd tag of the ATTACK we issued; prevPolarity[unitID] =
+-- polarity to restore when that attack finishes (target dead / out of range /
+-- order done), so the unit goes back to its stored polarity instead of staying
+-- flipped.
+local attackTag = {}
+local prevPolarity = {}
+
 -- issue one push/pull attack on a unit: set polarity if needed, then ATTACK
 local function pushPullAttack(unitID, wantPull, params)
 	local defID = spGetUnitDefID(unitID)
@@ -139,21 +146,49 @@ local function pushPullAttack(unitID, wantPull, params)
 	log("#%d %s: polarity %d -> %d (%s), attack params=%s", unitID, UnitDefs[defID].name,
 		cur, want, wantPull and "PULL" or "PUSH", tostring(params and params[1]))
 	if cur ~= want then
+		prevPolarity[unitID] = cur -- remember what to restore to
 		spGiveOrderToUnit(unitID, CMD_PUSH_PULL, { want }, 0)
 	end
 	-- params from the command click: {unitID} for a unit target, {x,y,z} for ground
+	local tag
 	if params and params[1] then
-		spGiveOrderToUnit(unitID, CMD_ATTACK, params, 0)
+		tag = spGiveOrderToUnit(unitID, CMD_ATTACK, params, 0)
 	else
 		-- no explicit target: attack at the current mouse ground position
 		local mx, my = spGetMouseState()
 		local _, pos = spTraceScreenRay(mx, my, true, true)
 		if pos then
-			spGiveOrderToUnit(unitID, CMD_ATTACK, { pos[1], pos[2], pos[3] }, 0)
+			tag = spGiveOrderToUnit(unitID, CMD_ATTACK, { pos[1], pos[2], pos[3] }, 0)
 		else
 			log("#%d: no mouse ground pos, attack order skipped", unitID)
 		end
 	end
+	if tag then attackTag[unitID] = tag end
+end
+
+-- when our attack order finishes (target dead, out of range, or simply done),
+-- restore the polarity the unit had before the F/D order
+function widget:CommandFinished(unitID, cmdID, cmdTag)
+	if cmdID == CMD_ATTACK and attackTag[unitID] and cmdTag == attackTag[unitID] then
+		attackTag[unitID] = nil
+		local prev = prevPolarity[unitID]
+		if prev ~= nil then
+			prevPolarity[unitID] = nil
+			if spValidUnitID(unitID) and polarityOf(unitID) ~= prev then
+				log("#%d: attack done, restoring polarity to %d (%s)", unitID, prev, prev == 1 and "PULL" or "PUSH")
+				spGiveOrderToUnit(unitID, CMD_PUSH_PULL, { prev }, 0)
+			end
+		end
+	end
+end
+
+function widget:UnitDestroyed(unitID)
+	attackTag[unitID] = nil
+	prevPolarity[unitID] = nil
+end
+function widget:UnitTaken(unitID)
+	attackTag[unitID] = nil
+	prevPolarity[unitID] = nil
 end
 
 local function selectedImpulseUnits()
