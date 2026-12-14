@@ -285,7 +285,7 @@ local function buildPanel()
 	-- top-left bar button, same API as the attrition counter, reclaim award icon
 	if WG.GlobalCommandBar then
 		commandButton = WG.GlobalCommandBar.AddCommand(
-			'LuaUI/Images/commands/Bold/reclaim.png',
+			'LuaRules/Images/awards/trophy_reclaim.png',
 			"Toggle builder veterancy leaderboard",
 			toggleLeaderboard)
 	end

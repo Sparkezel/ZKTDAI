@@ -11,7 +11,7 @@ unit metal cost** (a 300-metal con that reclaimed 600 metal is vet 2). Vet level
 shown with **Zero-K's own rank icons** (`LuaUI/Images/Ranks/rank1-3.png`,
 `star.png`, `goldstar.png`, `goldeverything.png` — the same textures and vet→icon
 mapping as `unit_rank_icons.lua`, drawn next to the unit via `WG.icons` in a
-separate `bvrank` slot), plus a Chili leaderboard window (toggle button in the top-left command bar, reclaim icon; adjustable background opacity). If the Unit Icons widget is
+separate `bvrank` slot), plus a Chili leaderboard window (toggle button in the top-left command bar, endgame reclaim trophy icon; adjustable background opacity). If the Unit Icons widget is
 off (or the `use_icons` option is disabled), `Vn` text labels are drawn instead.
 
 Attribution: every `poll_rate` frames it diffs the metal of features that builders
