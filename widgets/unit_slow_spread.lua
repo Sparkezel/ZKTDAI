@@ -15,7 +15,9 @@
 --
 -- Units are auto-detected by their weapon defs: any weapon with
 -- customParams timeslow_* / area_damage_is_slow => slow mode; any weapon with
--- burnChance > 0 => burn mode. No per-unit list to maintain.
+-- setunitsonfire => burn mode. Projectile weapons (missile/bomb types — Zeno,
+-- Inferno, napalm slams) are skipped: their slow/fire covers an area on its
+-- own. No per-unit list to maintain.
 --
 -- Install: copy into <Zero-K>/LuaUI/Widgets/, enable "Slow & Burn Spreader" in
 -- Settings -> Widgets. GPL v2.
@@ -47,10 +49,11 @@ local spGetUnitRulesParam  = Spring.GetUnitRulesParam
 local spGetUnitVelocity    = Spring.GetUnitVelocity
 local spIsPosInLos         = Spring.IsPosInLos
 local spGiveOrderToUnit    = Spring.GiveOrderToUnit
+local spGetUnitCommands    = Spring.GetUnitCommands
 local spGetGameFrame       = Spring.GetGameFrame
-local spAreTeamsEnemies    = Spring.AreTeamsEnemies
+local spAreTeamsAllied     = Spring.AreTeamsAllied -- LuaUI has no AreTeamsEnemies
 local spEcho               = Spring.Echo
-local getMovetype          = Spring.Utilities.getMovetype
+local getMovetype          = Spring.Utilities.getMovetypeByID -- takes a unitDefID (getMovetype takes a UnitDef table)
 
 local CMD_ATTACK = CMD.ATTACK
 local CMD_REMOVE = CMD.REMOVE
@@ -61,13 +64,13 @@ options = {
 	enabled = { name = 'Enable slow/burn spreading', type = 'bool', value = true, icon = 'LuaUI/Images/energy.png' },
 	debug = {
 		name = 'Debug logging',
-		type = 'bool', value = false,
+		type = 'bool', value = true,
 		desc = 'Echo [slowspread] decisions: classification, retargets, releases, manual overrides (to infolog/chat)',
 	},
 	slow_threshold = {
 		name = 'Slow spread threshold (fraction)',
-		type = 'number', min = 0.05, max = 0.95, step = 0.05, value = 0.40,
-		desc = 'Attack enemies whose slowState is below this (0.40 = "below 40% slow")',
+		type = 'number', min = 0.05, max = 0.50, step = 0.05, value = 0.40,
+		desc = 'Attack enemies whose slowState is below this (0.40 = "below 40% slow"; max slow in the game is 50%)',
 	},
 	update_rate = { name = 'Update rate (frames)', type = 'number', min = 2, max = 60, step = 1, value = 10 },
 	range_margin = { name = 'Extra range margin (elmos)', type = 'number', min = 0, max = 300, step = 10, value = 40 },
@@ -92,8 +95,6 @@ end
 local managed = {}
 -- forced[unitID] = targetID  (manual player attack override)
 local forced = {}
--- lastTag[unitID] = cmd tag of the ATTACK order we issued (for clean release)
-local lastTag = {}
 -- lastTarget[unitID] = target we currently point at (to avoid order spam)
 local lastTarget = {}
 
@@ -105,17 +106,31 @@ local function isSlowWeapon(wDef)
 end
 
 local function isBurnWeapon(wDef)
-	return (wDef.burnChance or 0) > 0
+	-- the fire gadget (fire_defs.lua) treats a weapon as fire-starting iff its
+	-- customParams have a truthy setunitsonfire tag; WeaponDef.burnChance does
+	-- not exist (that is why the Pyro was never detected)
+	local cp = wDef.customParams
+	if not cp then return false end
+	return (cp.setunitsonfire and true) or false
 end
 
--- classify a unit def: returns mode and the max range of matching weapons
+-- classify a unit def: returns mode and the max range of matching weapons.
+-- Projectile-delivered slow/fire (missile artillery like Zeno and Inferno,
+-- napalm missiles, guardian's napalm slam) covers an area on its own and
+-- should not be micro-managed, so only direct-fire weapons qualify.
+local function isProjectileWeapon(wDef)
+	local t = wDef.type
+	return t == 'MissileLauncher' or t == 'StarburstLauncher'
+		or t == 'BombDropper' or t == 'AircraftBomb'
+end
+
 local function classify(defID)
 	local ud = UnitDefs[defID]
 	if not ud then return nil end
 	local mode, range = nil, 0
 	for _, w in ipairs(ud.weapons) do
 		local wDef = WeaponDefs[w.weaponDef]
-		if wDef then
+		if wDef and not isProjectileWeapon(wDef) then
 			if isSlowWeapon(wDef) then mode = mode or 'slow' end
 			if isBurnWeapon(wDef) then mode = mode or 'burn' end
 			if isSlowWeapon(wDef) or isBurnWeapon(wDef) then
@@ -144,7 +159,6 @@ local function dropUnit(unitID)
 	end
 	managed[unitID] = nil
 	forced[unitID] = nil
-	lastTag[unitID] = nil
 	lastTarget[unitID] = nil
 end
 
@@ -179,7 +193,8 @@ local function slowFraction(eID, eDefID)
 	local sp = math.sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3])
 	local max = (ud and ud.speed) or 0
 	if max <= 0 then return 0 end
-	return 1.0 - math.min(1.0, sp / max)
+	-- game caps slow at 50%: a stopped unit (sp=0) would read 1.0 here without the clamp
+	return math.min(0.5, 1.0 - math.min(1.0, sp / max))
 end
 
 local function isBurning(eID)
@@ -187,21 +202,30 @@ local function isBurning(eID)
 end
 
 local function pointAt(unitID, targetID, why)
-	local tag = spGiveOrderToUnit(unitID, CMD_ATTACK, { targetID }, 0)
-	lastTag[unitID] = tag
+	-- NOTE: GiveOrderToUnit returns only a success flag, not a command tag
+	spGiveOrderToUnit(unitID, CMD_ATTACK, { targetID }, 0)
 	log("retarget #%d %s: %s -> #%d (%s)", unitID, UnitDefs[spGetUnitDefID(unitID)].name,
 		tostring(lastTarget[unitID]), targetID, why or "")
 	lastTarget[unitID] = targetID
 end
 
 local function release(unitID, why)
-	-- remove the ATTACK order we issued, letting normal targeting resume
-	if lastTag[unitID] then
-		spGiveOrderToUnit(unitID, CMD_REMOVE, { lastTag[unitID] }, 0)
+	-- remove the ATTACK order we issued, letting normal targeting resume.
+	-- GiveOrderToUnit only returns a success flag (not the order tag), so the
+	-- tag is looked up in the command queue by matching the target we set.
+	local t = lastTarget[unitID]
+	if t then
+		local queue = spGetUnitCommands(unitID, 8) or {}
+		for i = 1, #queue do
+			local cmd = queue[i]
+			if cmd.id == CMD_ATTACK and cmd.params and cmd.params[1] == t then
+				spGiveOrderToUnit(unitID, CMD_REMOVE, { cmd.tag }, 0)
+				break
+			end
+		end
 	end
 	log("release #%d %s (had target %s): %s", unitID, UnitDefs[spGetUnitDefID(unitID)].name,
 		tostring(lastTarget[unitID]), why or "all debuffed")
-	lastTag[unitID] = nil
 	lastTarget[unitID] = nil
 end
 
@@ -209,29 +233,45 @@ local function updateUnit(unitID, info)
 	local ux, _, uz = spGetUnitPosition(unitID)
 	if not ux then return end
 	local range = info.range + options.range_margin.value
+	local threshold = options.slow_threshold.value
 
-	-- manual override: keep attacking the forced target while it lives and is in range
+	-- manual override: honor the player's target only while it is still a useful
+	-- target (not yet burning / still slowed too little) — then spreading resumes
 	local f = forced[unitID]
 	if f and spValidUnitID(f) and not spGetUnitIsDead(f) then
 		local fx, _, fz = spGetUnitPosition(f)
 		if fx and math.hypot(fx - ux, fz - uz) <= range then
-			if lastTarget[unitID] ~= f then pointAt(unitID, f, "manual override") end
-			return
+			local fDefID = spGetUnitDefID(f)
+			local stillUseful = false
+			if fDefID and getMovetype(fDefID) == 2 then
+				if info.mode == 'slow' then
+					stillUseful = slowFraction(f, fDefID) < threshold
+				else
+					stillUseful = not isBurning(f)
+				end
+			end
+			if stillUseful then
+				if lastTarget[unitID] ~= f then pointAt(unitID, f, "manual override") end
+				return
+			end
+			forced[unitID] = nil -- target already debuffed: hand back to spreading
+			log("manual override on #%d released (target #%d %s)", unitID, f,
+				info.mode == 'slow' and "slowed enough" or "on fire")
+		else
+			forced[unitID] = nil -- died or out of range: hand back to the AI
+			log("manual override on #%d expired (target #%d dead or out of range)", unitID, f)
 		end
-		forced[unitID] = nil -- died or out of range: hand back to the AI
-		log("manual override on #%d expired (target #%d dead or out of range)", unitID, f)
 	end
 
 	-- gather enemies in range + LOS (ground targets only: beams/flamers don't hit air)
 	local best, bestKey, bestWhy = nil, nil, nil
-	local threshold = options.slow_threshold.value
 	local nCand = 0
 	for _, eID in ipairs(spGetUnitsInCylinder(ux, uz, range)) do
 		if spValidUnitID(eID) and not spGetUnitIsDead(eID) then
 			local eTeam = spGetUnitTeam(eID)
-			if eTeam and spAreTeamsEnemies(eTeam, myTeamID) then
+			if eTeam and not spAreTeamsAllied(eTeam, myTeamID) then
 				local eDefID = spGetUnitDefID(eID)
-				if eDefID and getMovetype(eDefID) ~= 2 then -- skip air
+				if eDefID and getMovetype(eDefID) == 2 then -- ground targets only (2 = ground/sea; 0/1 = air)
 					local ex, ey, ez = spGetUnitPosition(eID)
 					if ex and spIsPosInLos(ex, ey, ez, myAllyTeam) then
 						nCand = nCand + 1
@@ -259,9 +299,9 @@ local function updateUnit(unitID, info)
 
 	if best then
 		if lastTarget[unitID] ~= best then pointAt(unitID, best, bestWhy) end
-	else
+	elseif lastTarget[unitID] ~= nil then
 		-- all in-range enemies are debuffed enough: resume normal targeting
-		if lastTarget[unitID] ~= nil then release(unitID, string.format("all %d in range debuffed (mode=%s)", nCand, info.mode)) end
+		release(unitID, string.format("all %d in range debuffed (mode=%s)", nCand, info.mode))
 	elseif options.debug.value and nCand > 0 then
 		log("#%d %s idle-watch: %d enemies in range, all debuffed (mode=%s)", unitID, UnitDefs[spGetUnitDefID(unitID)].name, nCand, info.mode)
 	end
