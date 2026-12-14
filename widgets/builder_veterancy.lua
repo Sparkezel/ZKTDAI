@@ -49,6 +49,7 @@ local options_path = 'Settings/Gameplay/Sparks/Builder Veterancy'
 options_order = { 'scope', 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate' }
 options = {
 	scope = {
+		icon = 'LuaUI/Images/energy.png',
 		name = 'Track veterancy for',
 		type = 'number', min = 1, max = 3, step = 1, value = 2,
 		desc = '1 = own team only, 2 = whole alliance [default — ZK allies share vision, so allied units are always visible and their queues readable], 3 = everyone (forced while spectating)',
