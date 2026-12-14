@@ -29,3 +29,15 @@ teams. Options also include: rank icons on/off, text labels + threshold,
 panel on/off + rows, poll rate.
 
 License: GPL v2 (same as the repo).
+
+## Settings tab icon (energy bolt)
+
+The Settings **menu-tab** icon for `Settings/Gameplay/Sparks` is assigned in the
+game's `LuaUI/Configs/epicmenu_conf.lua` (`confdata.subMenuIcons`, a local table in
+gui_epicmenu — not reachable from widgets at runtime). The widgets already show
+`LuaUI/Images/energy.png` on their option rows. To also icon the tab itself, add
+one line to your local `epicmenu_conf.lua` inside `confdata.subMenuIcons`:
+
+```lua
+['Settings/Gameplay/Sparks'] = imgPath..'energy.png',
+```
