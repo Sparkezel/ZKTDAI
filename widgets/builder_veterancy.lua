@@ -45,8 +45,12 @@ local glDepthTest           = gl.DepthTest
 
 local CMD_RECLAIM = CMD.RECLAIM
 
+-- Chili leaderboard window + top-left command-bar toggle button (reclaim icon).
+-- Declared before `options` so the panel_bg_opacity OnChange closure captures them.
+local Chili, leaderboard, boardLabel, commandButton
+
 local options_path = 'Settings/Gameplay/Sparks/Builder Veterancy'
-options_order = { 'scope', 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'poll_rate' }
+options_order = { 'scope', 'use_icons', 'show_labels', 'label_threshold', 'show_panel', 'panel_top', 'panel_bg_opacity', 'poll_rate' }
 options = {
 	scope = {
 		icon = 'LuaUI/Images/energy.png',
@@ -74,6 +78,17 @@ options = {
 	panel_top = {
 		name = 'Panel rows',
 		type = 'number', min = 3, max = 20, step = 1, value = 10,
+	},
+	panel_bg_opacity = {
+		name = 'Leaderboard background opacity',
+		type = 'number', min = 0, max = 1, step = 0.05, value = 0.7,
+		desc = 'Alpha of the Chili leaderboard window background',
+		OnChange = function(self)
+			if leaderboard then
+				leaderboard.color = { 0, 0, 0, self.value }
+				leaderboard:Invalidate()
+			end
+		end,
 	},
 	poll_rate = {
 		name = 'Poll rate (frames between reclaim polls)',
@@ -220,11 +235,78 @@ end
 function widget:UnitDestroyed(unitID) forget(unitID) end
 function widget:UnitTaken(unitID)     forget(unitID) end
 
+local function leaderboardText()
+	local rows = {}
+	for unitID, metal in pairs(reclaimed) do
+		if spValidUnitID(unitID) and not spGetUnitIsDead(unitID) and metal > 0 then
+			rows[#rows + 1] = { unitID = unitID, vet = vetOf(unitID), metal = metal }
+		end
+	end
+	table.sort(rows, function(a, b) return a.vet > b.vet end)
+	local n = math.min(options.panel_top.value, #rows)
+	local lines = { "Builder veterancy (reclaimed / cost)" }
+	for i = 1, n do
+		local r = rows[i]
+		local def = UnitDefs[spGetUnitDefID(r.unitID)]
+		local name = def and def.humanName or "?"
+		lines[#lines + 1] = string.format("V%-3d %s  (%.0fm)", math.floor(r.vet + 0.5), name, r.metal)
+	end
+	return table.concat(lines, "\n")
+end
+
+local function toggleLeaderboard()
+	if leaderboard then
+		leaderboard:SetVisibility(not leaderboard.visible)
+	end
+end
+
+local function buildPanel()
+	if not WG.Chili or leaderboard then return end
+	Chili = WG.Chili
+	leaderboard = Chili.Window:New{
+		name = "BuilderVeterancyBoard",
+		parent = Chili.Screen0,
+		x = 8, y = 60,          -- top-left, under the command bar
+		clientWidth = 220,
+		clientHeight = 40,
+		minWidth = 180, minHeight = 40,
+		draggable = true, resizable = false,
+		padding = {6, 6, 6, 6},
+		color = { 0, 0, 0, options.panel_bg_opacity.value }, -- Chili skin border, adjustable bg alpha
+		caption = "Builder veterancy",
+	}
+	boardLabel = Chili.Label:New{
+		parent = leaderboard,
+		x = 0, y = 0, right = 0, bottom = 0,
+		caption = leaderboardText(),
+		font = { size = 12 },
+	}
+	leaderboard:SetVisibility(options.show_panel.value)
+	-- top-left bar button, same API as the attrition counter, reclaim award icon
+	if WG.GlobalCommandBar then
+		commandButton = WG.GlobalCommandBar.AddCommand(
+			'LuaUI/Images/commands/Bold/reclaim.png',
+			"Toggle builder veterancy leaderboard",
+			toggleLeaderboard)
+	end
+end
+
 function widget:Initialize()
 	if WG.icons then
 		WG.icons.SetOrder('bvrank', 2) -- stack above the combat 'rank' icon (order 1)
 	end
 	rescan() -- pick up builders that already exist (widget enabled mid-game)
+	buildPanel()
+end
+
+function widget:Shutdown()
+	if commandButton and WG.GlobalCommandBar then
+		WG.GlobalCommandBar.RemoveCommand(commandButton)
+	end
+	if leaderboard then
+		leaderboard:Dispose()
+		leaderboard = nil
+	end
 end
 
 function widget:PlayerChanged(playerID)
@@ -237,6 +319,10 @@ end
 function widget:GameFrame(frame)
 	if frame % options.poll_rate.value == 0 then
 		pollReclaim()
+		if leaderboard and leaderboard.visible and boardLabel then
+			boardLabel.caption = leaderboardText()
+			boardLabel:Invalidate()
+		end
 	end
 end
 
@@ -273,6 +359,8 @@ function widget:DrawWorld()
 end
 
 function widget:DrawScreen()
+	-- raw-GL fallback panel only when Chili is unavailable
+	if leaderboard then return end
 	if spIsGUIHidden() or not options.show_panel.value then return end
 	-- top-N panel, bottom-right
 	local rows = {}
