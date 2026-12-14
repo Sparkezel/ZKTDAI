@@ -17,3 +17,15 @@ manual player `ATTACK` order on a managed unit pins it on that target until the
 target dies or leaves range (option `respect_manual`). Air units are skipped
 (beams/flamers don't hit them). Options under Settings → Unit Behaviour →
 Slow & Burn Spreader.
+
+## Settings tab icon (energy bolt)
+
+The Settings **menu-tab** icon for `Settings/Gameplay/Sparks` is assigned in the
+game's `LuaUI/Configs/epicmenu_conf.lua` (`confdata.subMenuIcons`, a local table in
+gui_epicmenu — not reachable from widgets at runtime). The widgets already show
+`LuaUI/Images/energy.png` on their option rows. To also icon the tab itself, add
+one line to your local `epicmenu_conf.lua` inside `confdata.subMenuIcons`:
+
+```lua
+['Settings/Gameplay/Sparks'] = imgPath..'energy.png',
+```
